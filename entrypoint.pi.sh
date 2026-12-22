@@ -121,28 +121,58 @@ cat > /root/.pi/agent/web-search.json <<EOF
 }
 EOF
 
-cat > /root/.pi/agent/models.json <<EOF
-{
-  "providers": {
+# models.json for the local llama.cpp model (built with node so empty values stay valid JSON)
+#  - thinking level goes to the chat template as reasoning_effort (llama.cpp ignores a
+#    top-level reasoning_effort field, so Pi's level never reached the model before)
+#  - only the levels Qwen4 knows are offered: off / low / high / xhigh
+#  - earlier reasoning is replayed in history, as Qwen4's preserve_thinking expects
+#  - "off" switches to Qwen's non-thinking sampling values
+ENDPOINT="$ENDPOINT" MODEL_ID="$MODEL_ID" MODEL_NAME="$MODEL_NAME" MODEL_INPUT="$MODEL_INPUT" \
+CTX_SIZE="$CTX_SIZE" MAX_TOKENS="$MAX_TOKENS" node -e '
+const fs = require("fs"), e = process.env;
+const num = (v) => { const n = Number(v); return v === undefined || v === "" || !Number.isFinite(n) ? undefined : n; };
+const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+const thinkingSampling = clean({
+  temperature: num(e.TEMPERATURE), top_p: num(e.TOP_P), top_k: num(e.TOP_K),
+  min_p: num(e.MIN_P), presence_penalty: num(e.PRESENCE_PENALTY),
+});
+const config = {
+  providers: {
     "llama-local": {
-      "baseUrl": "${ENDPOINT}",
-      "api": "openai-completions",
-      "apiKey": "dummy",
-      "models": [
-        {
-          "id": "${MODEL_ID}",
-          "name": "${MODEL_NAME}",
-          "reasoning": true,
-          "input": ${MODEL_INPUT},
-          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
-          "contextWindow": ${CTX_SIZE},
-          "maxTokens": ${MAX_TOKENS}
-        }
-      ]
-    }
-  }
-}
-EOF
+      baseUrl: e.ENDPOINT,
+      api: "openai-completions",
+      apiKey: "dummy",
+      compat: {
+        supportsDeveloperRole: false,
+        supportsReasoningEffort: false,
+        maxTokensField: "max_tokens",
+        thinkingFormat: "chat-template",
+        chatTemplateKwargs: {
+          enable_thinking: { "$var": "thinking.enabled" },
+          reasoning_effort: { "$var": "thinking.effort" },
+          preserve_thinking: true,
+        },
+        requiresReasoningContentOnAssistantMessages: true,
+      },
+      models: [{
+        id: e.MODEL_ID,
+        name: e.MODEL_NAME,
+        reasoning: true,
+        input: JSON.parse(e.MODEL_INPUT),
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: Number(e.CTX_SIZE),
+        maxTokens: Number(e.MAX_TOKENS),
+        thinkingLevelMap: { off: "off", minimal: null, low: "low", medium: null, high: "high", xhigh: "xhigh" },
+        samplingParams: thinkingSampling,
+        samplingParamsByThinkingLevel: {
+          off: { temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, presence_penalty: 1.5 },
+        },
+      }],
+    },
+  },
+};
+fs.writeFileSync("/root/.pi/agent/models.json", JSON.stringify(config, null, 2) + "\n");
+' || echo "WARN: could not write models.json — continuing"
 
 # Update pi itself and all installed packages on every start
 pi update --all || pi update --self --extensions || echo "WARN: pi update failed — continuing"

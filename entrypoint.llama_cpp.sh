@@ -16,16 +16,20 @@ THREADS=${THREADS:-8}
 BATCH_SIZE=${BATCH_SIZE:-2048}
 UBATCH_SIZE=${UBATCH_SIZE:-512}
 NO_KV_OFFLOAD=${NO_KV_OFFLOAD:-off}
+LOAD_MODE=${LOAD_MODE:-mmap}        # mmap (keeps the engram on SSD with --lazy-mode on) | none
+MMPROJ_OFFLOAD=${MMPROJ_OFFLOAD:-on} # off = vision encoder on CPU, frees ~0.9 GB VRAM
 
 # --- Sampling (all nullable: empty/unset = llama-server / GGUF default) ---
-TEMP=${TEMP:-}
+# Named TEMPERATURE, not TEMP: TEMP is the standard temp-folder variable, and
+# Node/Python would treat "1.0" as a folder name and create it in the working dir
+TEMPERATURE=${TEMPERATURE:-}
 TOP_P=${TOP_P:-}
 TOP_K=${TOP_K:-}
 MIN_P=${MIN_P:-}
 PRESENCE_PENALTY=${PRESENCE_PENALTY:-}
 
 # --- Free-form extra flags, e.g. for Qwen4:
-#     EXTRA_ARGS="--lazy-mode on -ot per_layer_token_embd=CPU --spec-type draft-mtp --spec-draft-n-max 2"
+#     EXTRA_ARGS=--lazy-mode on -ot per_layer_token_embd=CPU --spec-type draft-mtp --spec-draft-n-max 2
 EXTRA_ARGS=${EXTRA_ARGS:-}
 
 # --- Wait for the model file to actually be present & stable (fixes mount races) ---
@@ -51,6 +55,10 @@ if [ -n "${MMPROJ_FILE:-}" ]; then
         exit 1
     fi
     MMPROJ_ARGS=(--mmproj "$MMPROJ_PATH")
+    case "${MMPROJ_OFFLOAD,,}" in
+        off|false|no|0) MMPROJ_ARGS+=(--no-mmproj-offload)
+                        echo "--- Vision projector runs on CPU (saves VRAM) ---" ;;
+    esac
 else
     echo "--- MMPROJ_FILE not set, skipping vision projector (text-only mode) ---"
 fi
@@ -82,7 +90,7 @@ add_opt() {   # add_opt <flag> <value>
     fi
 }
 add_opt --n-predict        "$MAX_TOKENS"
-add_opt --temp             "$TEMP"
+add_opt --temp             "$TEMPERATURE"
 add_opt --top-p            "$TOP_P"
 add_opt --top-k            "$TOP_K"
 add_opt --min-p            "$MIN_P"
@@ -109,7 +117,9 @@ echo "    Threads:          $THREADS"
 echo "    Batch size:       $BATCH_SIZE"
 echo "    UBatch size:      $UBATCH_SIZE"
 echo "    KV offload:       $NO_KV_OFFLOAD"
-echo "    Temperature:      $(show "$TEMP")"
+echo "    Load mode:        $LOAD_MODE"
+echo "    Vision on GPU:    $MMPROJ_OFFLOAD"
+echo "    Temperature:      $(show "$TEMPERATURE")"
 echo "    Top-p:            $(show "$TOP_P")"
 echo "    Top-k:            $(show "$TOP_K")"
 echo "    Min-p:            $(show "$MIN_P")"
@@ -133,6 +143,6 @@ exec /app/llama-server \
     --threads "$THREADS" \
     --batch-size "$BATCH_SIZE" \
     --ubatch-size "$UBATCH_SIZE" \
-    --load-mode mmap \
+    --load-mode "$LOAD_MODE" \
     ${OPT_ARGS[@]+"${OPT_ARGS[@]}"} \
     ${EXTRA_ARR[@]+"${EXTRA_ARR[@]}"}
