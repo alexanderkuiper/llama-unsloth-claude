@@ -94,6 +94,8 @@ const fs = require("fs"), f = "/root/.pi/agent/settings.json";
 let s = {};
 try { s = JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) {}
 s.modelThinkingLevels = { ...(s.modelThinkingLevels || {}), [process.env.MODEL_KEY]: process.env.PI_THINKING_LEVEL };
+// Also set the global default: Pi'"'"'s default "medium" is hidden for Qwen4, and Pi then falls back to "low"
+s.defaultThinkingLevel = process.env.PI_THINKING_LEVEL;
 fs.writeFileSync(f, JSON.stringify(s, null, 2) + "\n");
 ' || echo "WARN: could not set thinking level — continuing"
 
