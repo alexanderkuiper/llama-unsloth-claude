@@ -1,15 +1,16 @@
 services:
   # --- llama.cpp backend (8082)---
   llama:
-    profiles: ["llama"]
     container_name: llama_cpp
     build:
       context: .
       dockerfile: Dockerfile.llama
+      pull: true            # always fetch the newest llama.cpp base image when building
+    pull_policy: build      # rebuild on every `docker compose up` (cached layers keep it fast)
     env_file:
       - .env
     volumes:
-      - ./models:/models
+      - /home/oraclexl/ai/models:/models
     ports:
       - "8082:8080"
     environment:
@@ -26,36 +27,8 @@ services:
         aliases: [llm]
     restart: unless-stopped
 
-  # --- Ollama backend (8082)---
-  ollama:
-    profiles: ["ollama"]
-    image: ollama/ollama:latest
-    container_name: ollama
-    volumes:
-      - ./models:/models
-      - ./entrypoint.ollama.sh:/entrypoint.sh
-      - ollama-data:/root/.ollama
-    entrypoint: ["sh", "/entrypoint.sh"]
-    ports:
-      - "11434:11434"
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=all
-      - OLLAMA_HOST=0.0.0.0
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    networks:
-      default:
-        aliases: [llm]
-    restart: unless-stopped
-
   # --- Docling Serve (5001) — layout-aware PDF/document extraction ---
   docling:
-    profiles: ["docling"]
     image: quay.io/docling-project/docling-serve-cu128:latest
     container_name: docling
     ports:
@@ -107,8 +80,13 @@ services:
       - "8080:8080"
     environment:
       - ENABLE_OPENAI_API=True
-      - OPENAI_API_BASE_URL=http://llm:8080/v1 
-      - OLLAMA_BASE_URL=http://llm:11434
+      - OPENAI_API_BASE_URL=http://llm:8080/v1
+      - OPENAI_API_KEY=dummy
+      - ENABLE_OLLAMA_API=False
+      # --- Web search via SearXNG ---
+      - ENABLE_WEB_SEARCH=True
+      - WEB_SEARCH_ENGINE=searxng
+      - SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>
       # --- Content extraction engine ---
       - CONTENT_EXTRACTION_ENGINE=docling
       - ENABLE_DOCLING=true
@@ -117,69 +95,20 @@ services:
       - openwebui-data:/app/backend/data
     restart: unless-stopped
 
-  # --- Unsloth (ONLY with llama.cpp) (8081)---
-  unsloth:
-    profiles: ["llama"]
-    image: unsloth/unsloth:latest
-    container_name: unsloth
-    command: ["unsloth", "studio", "--host", "0.0.0.0", "--port", "8000"]
-    ports:
-      - "8081:8000"
-    environment:
-      - ENABLE_OPENAI_API=True
-      - OPENAI_API_BASE_URL=http://llm:8080
-      - OPENAI_API_KEY=dummy
-      - ENABLE_WEB_SEARCH=True
-      - WEB_SEARCH_ENGINE=tavily
-    volumes:
-      - ./src:/workspace/code
-      - ./unsloth-config:/root/.unsloth
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    restart: unless-stopped
-
-  # --- Claude agent (Tavily here) ---
-  claude:
-    profiles: ["claude"]
-    container_name: claude
-    build:
-      context: .
-      dockerfile_inline: |
-        FROM node:20-slim
-        RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
-        RUN npm install -g @anthropic-ai/claude-code
-        WORKDIR /project
-        ENTRYPOINT ["tail", "-f", "/dev/null"]
-    volumes:
-      - ./src:/project
-    environment:
-      - ANTHROPIC_BASE_URL=http://llm:8080
-      - ANTHROPIC_API_KEY=dummy
-    stdin_open: true
-    tty: true
-
   pi:
-    profiles: ["pi"]
     container_name: pi
     ports:
       - "127.0.0.1:5173:5173"
       - "8888:8888"
-    build:
-      context: .
-      dockerfile_inline: |
-        FROM node:24-bookworm-slim
-        RUN apt-get update && apt-get install -y --no-install-recommends bash ca-certificates git ripgrep curl \
-            && rm -rf /var/lib/apt/lists/*
-        RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent
-        RUN curl -fsSL https://raw.githubusercontent.com/Egonex-AI/Understand-Anything/main/install.sh | bash -s pi
-        WORKDIR /workspace
+    image: node:24-bookworm-slim   # tooling is installed by entrypoint.pi.sh
+    working_dir: /workspace
     env_file:
       - .env
+    environment:
+      - SEARXNG_BASE_URL=http://searxng:8080   # read by the pi-web-access extension
+    depends_on:
+      - searxng
+      - llama
     volumes:
       - ./:/workspace
       - pi-agent-home:/root/.pi/agent
@@ -188,28 +117,13 @@ services:
       - ./entrypoint.pi.sh:/entrypoint.sh:ro
     entrypoint:
       - sh
-      - -c
-      - |
-        find /root/.understand-anything /root/.agents -iname "SKILL.md" -path "*understand-dashboard*" 2>/dev/null | while read -r f; do
-          sed -i 's/--host 127\.0\.0\.1/--host 0.0.0.0/g' "$$f"
-        done
-        # Link centrally stored skills (./shared/skills) into pi's skills dir
-        if [ -d /skills ]; then
-          mkdir -p /root/.agents/skills
-          for d in /skills/*/; do
-            [ -d "$$d" ] || continue
-            n=$$(basename "$$d")
-            [ -e "/root/.agents/skills/$$n" ] || ln -s "$$d" "/root/.agents/skills/$$n"
-          done
-        fi
-        exec sh /entrypoint.sh
+      - /entrypoint.sh
     stdin_open: true
     tty: true
     restart: unless-stopped
 
 volumes:
   searxng-data:
-  ollama-data:
   pi-agent-home:
   understand-anything-data:
   openwebui-data:

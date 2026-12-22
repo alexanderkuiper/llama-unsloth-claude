@@ -10,3 +10,6 @@
 .ua/
 turn-me-on
 /shared
+1.0/
+svn-git-migration
+package-lock.json
